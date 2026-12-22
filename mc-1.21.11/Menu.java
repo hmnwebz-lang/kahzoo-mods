@@ -39,7 +39,7 @@ public class Menu extends Screen {
         int accent, deathColor;
         boolean emoteWheel;
         int emoteKey = 71, badgeHeight = 55, badgeGap;
-        int[] slots = {0, 1, 2, 3, 4, 5};
+        int[] slots = {0, 1, 2, 3, 4, 5, 8, 9, 10, 11};
         int deathMinutes, hearts = 3, shape, crossColor = 5, crossSize = 2;
         List<Waypoint> waypoints = new ArrayList<>();
         // keys are "server|name"
@@ -66,7 +66,8 @@ public class Menu extends Screen {
     private static long playingSince;
     private static boolean choosingKey, emoteKeyWasDown, copied;
     private static final List<String> clickLines = new ArrayList<>();
-    private static final String[] EMOTES = {"Wave", "Dance", "Griddy", "67", "Cheer", "Dab", "Salute", "Shrug"};
+    private static final String[] EMOTES = {"Wave", "Dance", "Griddy", "67", "Cheer", "Dab", "Salute", "Shrug",
+        "Clap", "Jumping jacks", "Floss", "Zombie", "Robot", "Flex", "Point", "T-pose"};
     private static byte[] iconBytes;
     private static boolean iconOk;
     private static final Identifier ICON = Identifier.fromNamespaceAndPath("kahzoo", "server_icon");
@@ -75,6 +76,11 @@ public class Menu extends Screen {
 
     // Called once at startup so requests are caught before the menu is first opened
     static void register() {
+        if (cfg.slots.length < 10) { // keep the six saved slots, fill the four new ones
+            int[] more = Arrays.copyOf(cfg.slots, 10);
+            for (int i = cfg.slots.length; i < 10; i++) more[i] = i + 2;
+            cfg.slots = more;
+        }
         ClientTickEvents.END_CLIENT_TICK.register(Menu::tick);
         HudElementRegistry.addLast(Identifier.fromNamespaceAndPath("kahzoo", "waypoints"), Menu::drawHud);
         HudElementRegistry.addLast(Identifier.fromNamespaceAndPath("kahzoo", "health"), Menu::drawHealthWarning);
@@ -415,10 +421,10 @@ public class Menu extends Screen {
     static class Wheel extends Screen {
         Wheel() { super(Component.literal("Emotes")); }
         @Override protected void init() {
-            for (int i = 0; i < 6; i++) {
+            for (int i = 0; i < 10; i++) {
                 int id = Math.floorMod(cfg.slots[i], EMOTES.length);
-                double angle = Math.toRadians(i * 60 - 90);
-                int x = width / 2 + (int) (Math.cos(angle) * 80) - 35, y = height / 2 + (int) (Math.sin(angle) * 60) - 10;
+                double angle = Math.toRadians(i * 36 - 90);
+                int x = width / 2 + (int) (Math.cos(angle) * 130) - 35, y = height / 2 + (int) (Math.sin(angle) * 90) - 10;
                 addRenderableWidget(Button.builder(Component.literal(EMOTES[id]), b -> {
                     playing = id;
                     playingSince = System.currentTimeMillis();
@@ -470,8 +476,8 @@ public class Menu extends Screen {
             setting(0, "Warn at: " + cfg.hearts + " hearts", () -> cfg.hearts = cfg.hearts % 8 + 1);
         } else if (module == 4) {
             String keyName = InputConstants.Type.KEYSYM.getOrCreate(cfg.emoteKey).getDisplayName().getString();
-            setting(0, choosingKey ? "Press a key..." : "Wheel key: " + keyName, () -> choosingKey = true);
-            for (int i = 0; i < 6; i++) {
+            button(choosingKey ? "Press a key..." : "Wheel key: " + keyName, 92, row(0), 140, () -> { choosingKey = true; rebuildWidgets(); });
+            for (int i = 0; i < 10; i++) {
                 int n = i;
                 button(EMOTES[Math.floorMod(cfg.slots[i], EMOTES.length)], 92 + (i % 2) * 102, row(1 + i / 2), 98,
                     () -> { cfg.slots[n] = (cfg.slots[n] + 1) % EMOTES.length; save(); rebuildWidgets(); });
@@ -481,7 +487,7 @@ public class Menu extends Screen {
             setting(1, "Color: " + COLOR_NAMES[cfg.crossColor], () -> cfg.crossColor = (cfg.crossColor + 1) % COLORS.length);
             setting(2, "Size: " + cfg.crossSize, () -> cfg.crossSize = cfg.crossSize % 3 + 1);
         }
-        button("Back", 92, row(5), 60, () -> { module = -1; choosingKey = false; rebuildWidgets(); });
+        button("Back", module == 4 ? 236 : 92, row(module == 4 ? 0 : 5), 56, () -> { module = -1; choosingKey = false; rebuildWidgets(); });
     }
 
     private void friendsTab() {

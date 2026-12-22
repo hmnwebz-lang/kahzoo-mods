@@ -24,8 +24,19 @@ public abstract class EmoteMixin {
             case 0 -> { m.rightArm.xRot = 0; m.rightArm.zRot = 2.5f + s * 0.35f; }          // wave
             case 1 -> { m.rightArm.zRot = 1.2f + s; m.leftArm.zRot = -1.2f + s;             // dance
                         m.rightArm.xRot = 0; m.leftArm.xRot = 0; m.head.zRot = s * 0.2f; }
-            case 2 -> { m.rightLeg.xRot = s * 0.9f; m.leftLeg.xRot = -s * 0.9f;             // griddy
-                        m.rightArm.xRot = -1.3f + s * 0.9f; m.leftArm.xRot = -1.3f - s * 0.9f; m.head.xRot = 0.2f; }
+            case 2 -> {                                                                 // griddy
+                double t = (System.currentTimeMillis() % 100000) / 1000.0;
+                float step = (float) Math.sin(t * 11), swing = (float) Math.sin(t * 5.5);
+                m.rightLeg.xRot = -Math.max(0, step) * 1.1f;      // heel taps, one foot then the other
+                m.leftLeg.xRot = -Math.max(0, -step) * 1.1f;
+                if (t % 3.0 < 2.0) {                              // both arms swing together
+                    m.rightArm.xRot = swing * 1.2f; m.leftArm.xRot = swing * 1.2f;
+                    m.rightArm.zRot = 0.25f; m.leftArm.zRot = -0.25f; m.head.xRot = 0.15f + swing * 0.15f;
+                } else {                                          // "glasses" over the eyes
+                    m.rightArm.xRot = -2.1f; m.leftArm.xRot = -2.1f;
+                    m.rightArm.yRot = -0.55f; m.leftArm.yRot = 0.55f; m.head.zRot = step * 0.15f;
+                }
+            }
             case 3 -> { m.rightArm.xRot = -1.4f + s * 0.5f; m.leftArm.xRot = -1.4f - s * 0.5f; // 67
                         m.rightArm.zRot = 0.2f; m.leftArm.zRot = -0.2f; }
             case 4 -> { m.rightArm.xRot = 0; m.leftArm.xRot = 0;                            // cheer
@@ -33,7 +44,23 @@ public abstract class EmoteMixin {
             case 5 -> { m.rightArm.xRot = 0; m.rightArm.zRot = 1.9f;                        // dab
                         m.leftArm.xRot = -1.7f; m.leftArm.yRot = 0.9f; m.head.xRot = 0.5f; m.head.yRot = -0.5f; }
             case 6 -> { m.rightArm.xRot = -2.3f; m.rightArm.yRot = -0.6f; }                 // salute
-            default -> { m.head.yRot = s * 0.8f; m.rightArm.zRot = 0.6f; m.leftArm.zRot = -0.6f; } // shrug
+            case 7 -> { m.head.yRot = s * 0.8f; m.rightArm.zRot = 0.6f; m.leftArm.zRot = -0.6f; } // shrug
+            case 8 -> { m.rightArm.xRot = -1.4f; m.leftArm.xRot = -1.4f;                    // clap
+                        m.rightArm.yRot = -0.45f - s * 0.3f; m.leftArm.yRot = 0.45f + s * 0.3f; }
+            case 9 -> { float out = s > 0 ? 2.4f : 0.1f; m.rightArm.xRot = 0; m.leftArm.xRot = 0; // jumping jacks
+                        m.rightArm.zRot = out; m.leftArm.zRot = -out;
+                        m.rightLeg.zRot = s > 0 ? 0.35f : 0; m.leftLeg.zRot = s > 0 ? -0.35f : 0; }
+            case 10 -> { m.rightArm.xRot = s * 0.7f; m.leftArm.xRot = s * 0.7f;             // floss
+                         m.rightArm.zRot = s * 0.8f; m.leftArm.zRot = s * 0.8f; m.body.zRot = -s * 0.1f; }
+            case 11 -> { m.rightArm.xRot = -1.55f + s * 0.08f; m.leftArm.xRot = -1.55f - s * 0.08f; // zombie
+                         m.head.zRot = 0.25f; }
+            case 12 -> { float r = s > 0 ? 1 : 0; m.rightArm.xRot = -1.57f * r; m.leftArm.xRot = -1.57f * (1 - r); // robot
+                         m.head.yRot = s > 0 ? 0.5f : -0.5f; }
+            case 13 -> { m.rightArm.xRot = 0; m.leftArm.xRot = 0;                           // flex
+                         m.rightArm.zRot = 1.9f + s * 0.25f; m.leftArm.zRot = -1.9f - s * 0.25f;
+                         m.rightArm.yRot = -0.6f; m.leftArm.yRot = 0.6f; }
+            case 14 -> { m.rightArm.xRot = -1.57f; m.rightArm.yRot = s * 0.15f; m.head.zRot = s * 0.1f; } // point
+            default -> { m.rightArm.xRot = 0; m.leftArm.xRot = 0; m.rightArm.zRot = 1.57f; m.leftArm.zRot = -1.57f; } // T-pose
         }
     }
 }
