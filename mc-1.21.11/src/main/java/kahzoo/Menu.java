@@ -16,7 +16,8 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.DeltaTracker;
-import com.mojang.blaze3d.platform.InputConstants;
+import com.mojang.blaze3d.platform.NativeImage;
+import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
 import net.minecraft.world.phys.Vec3;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
@@ -29,9 +30,9 @@ public class Menu extends Screen {
     static class Waypoint { String name, dim, world; int x, y, z, color; boolean death; long expires; }
     static class Config {
         boolean fullbright, light, solid = true;
-        boolean zoom, deathPoint, lowHealth, crosshair;
+        boolean deathPoint, lowHealth, crosshair;
         int accent, deathColor;
-        int zoomKey = 67, zoomChunks = 8, deathMinutes, hearts = 3, shape, crossColor = 5, crossSize = 2;
+        int deathMinutes, hearts = 3, shape, crossColor = 5, crossSize = 2;
         List<Waypoint> waypoints = new ArrayList<>();
         // keys are "server|name"
         Set<String> friends = new LinkedHashSet<>(), incoming = new LinkedHashSet<>(), sent = new HashSet<>();
@@ -52,8 +53,12 @@ public class Menu extends Screen {
     private static int tab, page;
     private static Waypoint sharing;
     private static int module = -1;
-    private static boolean choosingKey, wasDead;
-    private static final String[] MODULES = {"Fullbright", "Zoom", "Death waypoint", "Low health alert", "Custom crosshair"};
+    private static boolean wasDead, nightVisionAdded;
+    private static int emote;
+    private static byte[] iconBytes;
+    private static boolean iconOk;
+    private static final Identifier ICON = Identifier.fromNamespaceAndPath("kahzoo", "server_icon");
+    private static final String[] MODULES = {"Fullbright", "Death waypoint", "Low health alert", "Custom crosshair"};
     private static final String[] SHAPES = {"Cross", "Dot", "Square", "X shape"};
 
     // Called once at startup so requests are caught before the menu is first opened
@@ -87,11 +92,15 @@ public class Menu extends Screen {
 
     private static void tick(Minecraft mc) {
         if (mc.player == null) return;
-        var effect = mc.player.getEffect(MobEffects.NIGHT_VISION);
-        if (cfg.fullbright && effect == null) {
-            mc.player.addEffect(new MobEffectInstance(MobEffects.NIGHT_VISION, MobEffectInstance.INFINITE_DURATION, 0, false, false, false));
-        } else if (!cfg.fullbright && effect != null && effect.isInfiniteDuration() && !effect.isVisible()) {
-            mc.player.removeEffect(MobEffects.NIGHT_VISION);
+        if (cfg.fullbright) {
+            if (mc.player.getEffect(MobEffects.NIGHT_VISION) == null) {
+                mc.player.addEffect(new MobEffectInstance(MobEffects.NIGHT_VISION, MobEffectInstance.INFINITE_DURATION, 0, false, false, false));
+                nightVisionAdded = true;
+            }
+        } else if (nightVisionAdded) {
+            var effect = mc.player.getEffect(MobEffects.NIGHT_VISION);
+            if (effect != null && effect.isInfiniteDuration() && !effect.isVisible()) mc.player.removeEffect(MobEffects.NIGHT_VISION);
+            nightVisionAdded = false;
         }
         boolean dead = mc.player.isDeadOrDying();
         if (dead && !wasDead && cfg.deathPoint) addDeathPoint(mc);
@@ -116,12 +125,6 @@ public class Menu extends Screen {
         cfg.waypoints.removeIf(o -> o.death && w.world.equals(o.world));
         cfg.waypoints.add(0, w);
         save();
-    }
-
-    public static float zoomFactor() {
-        Minecraft mc = Minecraft.getInstance();
-        if (!cfg.zoom || mc.screen != null || !InputConstants.isKeyDown(mc.getWindow(), cfg.zoomKey)) return 1f;
-        return Math.max(1f, cfg.zoomChunks / 2f);
     }
 
     private static void drawHealthWarning(GuiGraphics g, DeltaTracker delta) {
@@ -170,7 +173,7 @@ public class Menu extends Screen {
         Vec3 right = new Vec3(-Math.cos(yaw), 0, -Math.sin(yaw));
         Vec3 up = right.cross(forward);
         int wide = g.guiWidth(), high = g.guiHeight();
-        double focal = high / 2.0 / Math.tan(Math.toRadians(mc.options.fov().get() / zoomFactor()) / 2);
+        double focal = high / 2.0 / Math.tan(Math.toRadians(mc.options.fov().get()) / 2);
         String here = world(), dim = mc.level.dimension().identifier().getPath();
         for (Waypoint w : cfg.waypoints) {
             if (!here.equals(w.world) || !dim.equals(w.dim)) continue;
@@ -178,7 +181,7 @@ public class Menu extends Screen {
             Vec3 base = new Vec3(w.x + 0.5, w.y, w.z + 0.5).subtract(eye);
             double distance = base.length();
             Vec3 a = new Vec3(base.dot(right), base.dot(up), base.dot(forward));
-            Vec3 rise = new Vec3(0, Math.max(30, distance * 0.2), 0);
+            Vec3 rise = new Vec3(0, Math.max(256, distance), 0);
             Vec3 b = a.add(rise.dot(right), rise.dot(up), rise.dot(forward));
             Vec3 from = a, to = b;
             if (from.z < 0.1 && to.z > 0.1) from = from.lerp(to, (0.1 - from.z) / (to.z - from.z));
@@ -186,10 +189,31 @@ public class Menu extends Screen {
             if (from.z >= 0.099 && to.z >= 0.099) {
                 double x1 = wide / 2.0 + from.x / from.z * focal, y1 = high / 2.0 - from.y / from.z * focal;
                 double x2 = wide / 2.0 + to.x / to.z * focal, y2 = high / 2.0 - to.y / to.z * focal;
-                int steps = (int) Math.min(1000, Math.max(Math.abs(x2 - x1), Math.abs(y2 - y1))) + 1;
-                for (int n = 0; n <= steps; n++) {
-                    int x = (int) (x1 + (x2 - x1) * n / steps), y = (int) (y1 + (y2 - y1) * n / steps);
-                    if (x >= 0 && x < wide && y >= 0 && y < high) g.fill(x, y, x + 2, y + 2, color);
+                // keep only the part of the beam that is on screen
+                double t0 = 0, t1 = 1, dx = x2 - x1, dy = y2 - y1;
+                double[] edge = {-dx, dx, -dy, dy}, room = {x1, wide - x1, y1, high - y1};
+                for (int k = 0; k < 4; k++) {
+                    if (edge[k] == 0) { if (room[k] < 0) t1 = -1; continue; }
+                    double t = room[k] / edge[k];
+                    if (edge[k] < 0) t0 = Math.max(t0, t); else t1 = Math.min(t1, t);
+                }
+                if (t0 <= t1) {
+                    int half = (int) Math.max(3, Math.min(10, focal * 0.5 / Math.max(0.1, a.z)));
+                    int core = Math.max(1, half / 3);
+                    double sx1 = x1 + dx * t0, sy1 = y1 + dy * t0, sx2 = x1 + dx * t1, sy2 = y1 + dy * t1;
+                    boolean steep = Math.abs(sy2 - sy1) >= Math.abs(sx2 - sx1);
+                    int steps = (int) Math.max(Math.abs(sx2 - sx1), Math.abs(sy2 - sy1)) + 1;
+                    int glow = 0x50000000 | (color & 0xFFFFFF), solid = 0xD0000000 | (color & 0xFFFFFF);
+                    for (int n = 0; n <= steps; n++) {
+                        int x = (int) (sx1 + (sx2 - sx1) * n / steps), y = (int) (sy1 + (sy2 - sy1) * n / steps);
+                        if (steep) {
+                            g.fill(x - half, y, x + half, y + 1, glow);
+                            g.fill(x - core, y, x + core, y + 1, solid);
+                        } else {
+                            g.fill(x, y - half, x + 1, y + half, glow);
+                            g.fill(x, y - core, x + 1, y + core, solid);
+                        }
+                    }
                 }
             }
             // name and distance stay at the screen edge when the waypoint is off screen
@@ -281,7 +305,10 @@ public class Menu extends Screen {
     }
 
     // ---- screen ----
-    public Menu() { super(Component.literal("Kahzoo's Mini Client")); }
+    public Menu() {
+        super(Component.literal("Kahzoo's Mini Client"));
+        emote = new Random().nextInt(4);
+    }
     private int left() { return width / 2 - 150; }
     private int top() { return height / 2 - 100; }
     private int row(int i) { return top() + 62 + i * 20; }
@@ -311,7 +338,7 @@ public class Menu extends Screen {
     @Override protected void init() {
         for (int i = 0; i < TABS.length; i++) {
             int n = i;
-            button(TABS[i], 8, top() + 44 + i * 24, 76, () -> { sharing = null; module = -1; choosingKey = false; tab = n; page = 0; rebuildWidgets(); });
+            button(TABS[i], 8, top() + 44 + i * 24, 76, () -> { sharing = null; module = -1; tab = n; page = 0; rebuildWidgets(); });
         }
         if (tab == 1) friendsTab();
         if (tab == 2) modulesTab();
@@ -331,14 +358,13 @@ public class Menu extends Screen {
     }
 
     private static boolean enabled(int i) {
-        return switch (i) { case 0 -> cfg.fullbright; case 1 -> cfg.zoom; case 2 -> cfg.deathPoint; case 3 -> cfg.lowHealth; default -> cfg.crosshair; };
+        return switch (i) { case 0 -> cfg.fullbright; case 1 -> cfg.deathPoint; case 2 -> cfg.lowHealth; default -> cfg.crosshair; };
     }
     private static void toggle(int i) {
         switch (i) {
             case 0 -> cfg.fullbright = !cfg.fullbright;
-            case 1 -> cfg.zoom = !cfg.zoom;
-            case 2 -> cfg.deathPoint = !cfg.deathPoint;
-            case 3 -> cfg.lowHealth = !cfg.lowHealth;
+            case 1 -> cfg.deathPoint = !cfg.deathPoint;
+            case 2 -> cfg.lowHealth = !cfg.lowHealth;
             default -> cfg.crosshair = !cfg.crosshair;
         }
         save();
@@ -359,21 +385,17 @@ public class Menu extends Screen {
             return;
         }
         if (module == 1) {
-            setting(0, choosingKey ? "Press a key..." : "Zoom key: " + InputConstants.Type.KEYSYM.getOrCreate(cfg.zoomKey).getDisplayName().getString(),
-                () -> choosingKey = true);
-            setting(1, "Zoom reach: " + cfg.zoomChunks + " chunks", () -> cfg.zoomChunks = next(List.of(4, 8, 16, 32), cfg.zoomChunks));
-        } else if (module == 2) {
             setting(0, "Color: " + COLOR_NAMES[cfg.deathColor], () -> cfg.deathColor = (cfg.deathColor + 1) % COLORS.length);
             setting(1, "Stays: " + (cfg.deathMinutes == 0 ? "until deleted" : cfg.deathMinutes + " minutes"),
                 () -> cfg.deathMinutes = next(List.of(0, 5, 15, 30, 60), cfg.deathMinutes));
-        } else if (module == 3) {
+        } else if (module == 2) {
             setting(0, "Warn at: " + cfg.hearts + " hearts", () -> cfg.hearts = cfg.hearts % 8 + 1);
         } else {
             setting(0, "Shape: " + SHAPES[cfg.shape], () -> cfg.shape = (cfg.shape + 1) % SHAPES.length);
             setting(1, "Color: " + COLOR_NAMES[cfg.crossColor], () -> cfg.crossColor = (cfg.crossColor + 1) % COLORS.length);
             setting(2, "Size: " + cfg.crossSize, () -> cfg.crossSize = cfg.crossSize % 3 + 1);
         }
-        button("Back", 92, row(5), 60, () -> { module = -1; choosingKey = false; rebuildWidgets(); });
+        button("Back", 92, row(5), 60, () -> { module = -1; rebuildWidgets(); });
     }
 
     private void friendsTab() {
@@ -462,6 +484,84 @@ public class Menu extends Screen {
         button("Background: " + (cfg.solid ? "Solid" : "See-through"), 92, row(2), 130, () -> { cfg.solid = !cfg.solid; save(); rebuildWidgets(); });
     }
 
+    private void drawHome(GuiGraphics g, int x, int y, int text) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null) return;
+        g.drawString(font, "Welcome, " + mc.getUser().getName() + "!", x + 92, y + 60, text);
+        var info = mc.player.connection.getPlayerInfo(mc.player.getUUID());
+        g.drawString(font, "FPS: " + mc.getFps(), x + 92, y + 82, text);
+        g.drawString(font, "Ping: " + (info == null ? "?" : info.getLatency() + " ms"), x + 92, y + 94, text);
+        var server = mc.getCurrentServer();
+        g.drawString(font, "Playing on", x + 92, y + 116, text);
+        if (server != null && loadIcon(mc, server.getIconBytes())) {
+            g.blit(RenderPipelines.GUI_TEXTURED, ICON, x + 92, y + 128, 0f, 0f, 24, 24, 64, 64, 64, 64);
+        } else {
+            g.fill(x + 92, y + 128, x + 116, y + 152, 0xFF555566);
+            g.drawString(font, "?", x + 101, y + 136, 0xFFFFFFFF);
+        }
+        String name = server != null ? server.ip : mc.getSingleplayerServer() != null ? world() : "Unknown server";
+        g.drawString(font, font.plainSubstrByWidth(name, 88), x + 121, y + 136, text);
+        g.drawString(font, "Press K to close", x + 92, y + 184, text);
+        drawEmote(g, mc, x + 248, y + 90);
+    }
+
+    private static boolean loadIcon(Minecraft mc, byte[] bytes) {
+        if (bytes == null) return false;
+        if (bytes != iconBytes) {
+            iconBytes = bytes;
+            try {
+                NativeImage image = NativeImage.read(bytes);
+                iconOk = image.getWidth() == 64 && image.getHeight() == 64;
+                if (iconOk) mc.getTextureManager().register(ICON, new DynamicTexture(() -> "kahzoo server icon", image));
+                else image.close();
+            } catch (Exception e) {
+                iconOk = false;
+            }
+        }
+        return iconOk;
+    }
+
+    // Front view of the player's own skin, moved in pieces. Only drawn here, nobody else sees it.
+    private static void drawEmote(GuiGraphics g, Minecraft mc, int cx, int top) {
+        Identifier skin = mc.player.getSkin().body().texturePath();
+        int arm = mc.player.getSkin().model().name().equals("SLIM") ? 3 : 4;
+        double t = (System.currentTimeMillis() % 100000) / 1000.0;
+        float swing = (float) Math.sin(t * 8);
+        float leftArm = 0, rightArm = 0, leftLeg = 0, rightLeg = 0, head = 0, squash = 1;
+        int hop = 0;
+        if (emote == 0) leftArm = 2.5f + swing * 0.35f;                 // wave
+        else if (emote == 1) { head = swing * 0.25f; hop = (int) (Math.abs(swing) * 2); }  // head bop
+        else if (emote == 2) squash = (float) Math.max(0.08, Math.abs(Math.cos(t * 3)));    // spin
+        else {                                                           // dance
+            leftArm = 1.2f + swing;
+            rightArm = -1.2f + swing;
+            leftLeg = Math.max(0, swing) * 0.5f;
+            rightLeg = Math.min(0, swing) * 0.5f;
+            hop = (int) (Math.abs(swing) * 8);
+        }
+        g.pose().pushMatrix();
+        g.pose().translate(cx, top - hop);
+        g.pose().scale(3 * squash, 3);
+        part(g, skin, -4, 20, 2, -2, 0, 4, 12, leftLeg, 4, 20, 4, 36);
+        part(g, skin, 0, 20, 2, -2, 0, 4, 12, rightLeg, 20, 52, 4, 52);
+        part(g, skin, -4, 8, 4, -4, 0, 8, 12, 0, 20, 20, 20, 36);
+        part(g, skin, -4, 8, 0, -arm, 0, arm, 12, leftArm, 44, 20, 44, 36);
+        part(g, skin, 4, 8, 0, 0, 0, arm, 12, rightArm, 36, 52, 52, 52);
+        part(g, skin, 0, 8, 0, -4, -8, 8, 8, head, 8, 8, 40, 8);
+        g.pose().popMatrix();
+    }
+
+    // (px,py)+pivot is the joint, (ox,oy) the rectangle's corner from that joint
+    private static void part(GuiGraphics g, Identifier skin, int px, int py, int pivot, int ox, int oy,
+                             int w, int h, float angle, int u, int v, int u2, int v2) {
+        g.pose().pushMatrix();
+        g.pose().translate(px + pivot, py);
+        g.pose().rotate(angle);
+        g.blit(RenderPipelines.GUI_TEXTURED, skin, ox, oy, u, v, w, h, w, h, 64, 64);
+        g.blit(RenderPipelines.GUI_TEXTURED, skin, ox, oy, u2, v2, w, h, w, h, 64, 64);
+        g.pose().popMatrix();
+    }
+
     @Override public void render(GuiGraphics g, int mouseX, int mouseY, float delta) {
         int x = left(), y = top(), accent = ACCENTS[Math.floorMod(cfg.accent, ACCENTS.length)];
         int text = cfg.light ? 0xFF15131C : 0xFFE5E5E5;
@@ -470,7 +570,7 @@ public class Menu extends Screen {
         g.blit(RenderPipelines.GUI_TEXTURED, LOGO, x + 8, y + 6, 0f, 0f, 26, 26, 512, 512, 512, 512);
         g.drawString(font, "Kahzoo's Mini Client", x + 40, y + 15, text);
         g.drawString(font, TABS[tab] + (tab == 4 && chatName != null ? ": " + chatName : ""), x + 92, y + 46, accent);
-        if (tab == 0) g.drawString(font, "Welcome! Press K to close.", x + 92, y + 66, text);
+        if (tab == 0) drawHome(g, x, y, text);
         if (tab == 1) g.drawString(font, font.plainSubstrByWidth(status, 200), x + 92, y + 187, text);
         if (tab == 4) {
             if (chatName == null) g.drawString(font, "Pick a friend in Friends.", x + 92, y + 66, text);
@@ -484,14 +584,6 @@ public class Menu extends Screen {
     }
 
     @Override public boolean keyPressed(KeyEvent event) {
-        if (choosingKey) {
-            // Escape cancels, and K stays reserved for the menu
-            if (event.key() != 256 && !Client.open.matches(event)) cfg.zoomKey = event.key();
-            choosingKey = false;
-            save();
-            rebuildWidgets();
-            return true;
-        }
         if (!(getFocused() instanceof EditBox) && Client.open.matches(event)) { onClose(); return true; }
         return super.keyPressed(event);
     }
