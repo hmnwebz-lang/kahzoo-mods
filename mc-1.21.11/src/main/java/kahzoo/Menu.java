@@ -14,11 +14,13 @@ import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.KeyEvent;
+import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.DeltaTracker;
 import kahzoo.mixin.AvatarAccessor;
 import net.minecraft.util.FormattedCharSequence;
 import net.minecraft.world.entity.player.Player;
+import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.blaze3d.platform.NativeImage;
 import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
@@ -35,6 +37,9 @@ public class Menu extends Screen {
         boolean fullbright, light, solid = true;
         boolean deathPoint, lowHealth, crosshair;
         int accent, deathColor;
+        boolean emoteWheel;
+        int emoteKey = 71, badgeHeight = 55, badgeGap;
+        int[] slots = {0, 1, 2, 3, 4, 5};
         int deathMinutes, hearts = 3, shape, crossColor = 5, crossSize = 2;
         List<Waypoint> waypoints = new ArrayList<>();
         // keys are "server|name"
@@ -57,11 +62,15 @@ public class Menu extends Screen {
     private static Waypoint sharing;
     private static int module = -1;
     private static boolean wasDead, nightVisionAdded;
-    private static int emote, chatScroll;
+    private static int emote, chatScroll, playing = -1;
+    private static long playingSince;
+    private static boolean choosingKey, emoteKeyWasDown, copied;
+    private static final List<String> clickLines = new ArrayList<>();
+    private static final String[] EMOTES = {"Wave", "Dance", "Griddy", "67", "Cheer", "Dab", "Salute", "Shrug"};
     private static byte[] iconBytes;
     private static boolean iconOk;
     private static final Identifier ICON = Identifier.fromNamespaceAndPath("kahzoo", "server_icon");
-    private static final String[] MODULES = {"Fullbright", "Death waypoint", "Low health alert", "Custom crosshair"};
+    private static final String[] MODULES = {"Fullbright", "Death waypoint", "Low health alert", "Custom crosshair", "Emote wheel"};
     private static final String[] SHAPES = {"Cross", "Dot", "Square", "X shape"};
 
     // Called once at startup so requests are caught before the menu is first opened
@@ -106,6 +115,14 @@ public class Menu extends Screen {
             if (effect != null && effect.isInfiniteDuration() && !effect.isVisible()) mc.player.removeEffect(MobEffects.NIGHT_VISION);
             nightVisionAdded = false;
         }
+        boolean keyDown = InputConstants.isKeyDown(mc.getWindow(), cfg.emoteKey);
+        if (cfg.emoteWheel && keyDown && !emoteKeyWasDown && mc.screen == null) mc.setScreen(new Wheel());
+        emoteKeyWasDown = keyDown;
+        // an emote is only for show: any action ends it
+        var o = mc.options;
+        if (playing >= 0 && (!cfg.emoteWheel || System.currentTimeMillis() - playingSince > 6000 || mc.player.hurtTime > 0
+                || o.keyUp.isDown() || o.keyDown.isDown() || o.keyLeft.isDown() || o.keyRight.isDown()
+                || o.keyJump.isDown() || o.keyShift.isDown() || o.keyAttack.isDown() || o.keyUse.isDown())) playing = -1;
         boolean dead = mc.player.isDeadOrDying();
         if (dead && !wasDead && cfg.deathPoint) addDeathPoint(mc);
         wasDead = dead;
@@ -150,12 +167,15 @@ public class Menu extends Screen {
         double focal = g.guiHeight() / 2.0 / Math.tan(Math.toRadians(mc.options.fov().get()) / 2);
         for (Player other : mc.level.players()) {
             if (other == mc.player || other.isInvisible() || other.isDiscrete() || !usesMod(other)) continue;
-            Vec3 d = other.getPosition(partial).add(0, other.getBbHeight() + 0.85, 0).subtract(eye);
+            // name tags are 0.025 blocks per font pixel and centred above the player
+            double side = (mc.font.width(other.getGameProfile().name()) / 2.0 + 10 + cfg.badgeGap) * 0.025;
+            Vec3 d = other.getPosition(partial).add(0, other.getBbHeight() + cfg.badgeHeight / 100.0, 0)
+                .add(right.scale(side)).subtract(eye);
             double z = d.dot(forward);
             if (z < 0.5 || d.length() > 48 || !mc.player.hasLineOfSight(other)) continue;
-            int size = (int) Math.max(6, Math.min(16, focal * 0.3 / z));
-            int x = (int) (g.guiWidth() / 2.0 + d.dot(right) / z * focal) - size / 2;
-            int y = (int) (g.guiHeight() / 2.0 - d.dot(up) / z * focal) - size;
+            int size = (int) Math.max(4, Math.min(40, focal * 0.22 / z));
+            int x = (int) (g.guiWidth() / 2.0 + d.dot(right) / z * focal);
+            int y = (int) (g.guiHeight() / 2.0 - d.dot(up) / z * focal) - size / 2;
             g.blit(RenderPipelines.GUI_TEXTURED, LOGO, x, y, 64f, 64f, size, size, 384, 384, 512, 512);
         }
     }
@@ -371,7 +391,7 @@ public class Menu extends Screen {
     @Override protected void init() {
         for (int i = 0; i < TABS.length; i++) {
             int n = i;
-            button(TABS[i], 8, top() + 44 + i * 24, 76, () -> { sharing = null; module = -1; tab = n; page = 0; rebuildWidgets(); });
+            button(TABS[i], 8, top() + 44 + i * 24, 76, () -> { sharing = null; module = -1; choosingKey = false; copied = false; tab = n; page = 0; rebuildWidgets(); });
         }
         if (tab == 1) friendsTab();
         if (tab == 2) modulesTab();
@@ -390,15 +410,40 @@ public class Menu extends Screen {
         if (tab == 5) settingsTab();
     }
 
+    public static int playingEmote() { return playing; }
+
+    static class Wheel extends Screen {
+        Wheel() { super(Component.literal("Emotes")); }
+        @Override protected void init() {
+            for (int i = 0; i < 6; i++) {
+                int id = Math.floorMod(cfg.slots[i], EMOTES.length);
+                double angle = Math.toRadians(i * 60 - 90);
+                int x = width / 2 + (int) (Math.cos(angle) * 80) - 35, y = height / 2 + (int) (Math.sin(angle) * 60) - 10;
+                addRenderableWidget(Button.builder(Component.literal(EMOTES[id]), b -> {
+                    playing = id;
+                    playingSince = System.currentTimeMillis();
+                    if (minecraft.options.getCameraType().isFirstPerson()) notice("Press F5 to see your emote");
+                    onClose();
+                }).bounds(x, y, 70, 20).build());
+            }
+        }
+        @Override public boolean keyPressed(KeyEvent event) {
+            if (event.key() == cfg.emoteKey) { onClose(); return true; }
+            return super.keyPressed(event);
+        }
+        @Override public boolean isPauseScreen() { return false; }
+    }
+
     private static boolean enabled(int i) {
-        return switch (i) { case 0 -> cfg.fullbright; case 1 -> cfg.deathPoint; case 2 -> cfg.lowHealth; default -> cfg.crosshair; };
+        return switch (i) { case 0 -> cfg.fullbright; case 1 -> cfg.deathPoint; case 2 -> cfg.lowHealth; case 3 -> cfg.crosshair; default -> cfg.emoteWheel; };
     }
     private static void toggle(int i) {
         switch (i) {
             case 0 -> cfg.fullbright = !cfg.fullbright;
             case 1 -> cfg.deathPoint = !cfg.deathPoint;
             case 2 -> cfg.lowHealth = !cfg.lowHealth;
-            default -> cfg.crosshair = !cfg.crosshair;
+            case 3 -> cfg.crosshair = !cfg.crosshair;
+            default -> cfg.emoteWheel = !cfg.emoteWheel;
         }
         save();
     }
@@ -423,12 +468,20 @@ public class Menu extends Screen {
                 () -> cfg.deathMinutes = next(List.of(0, 5, 15, 30, 60), cfg.deathMinutes));
         } else if (module == 2) {
             setting(0, "Warn at: " + cfg.hearts + " hearts", () -> cfg.hearts = cfg.hearts % 8 + 1);
+        } else if (module == 4) {
+            String keyName = InputConstants.Type.KEYSYM.getOrCreate(cfg.emoteKey).getDisplayName().getString();
+            setting(0, choosingKey ? "Press a key..." : "Wheel key: " + keyName, () -> choosingKey = true);
+            for (int i = 0; i < 6; i++) {
+                int n = i;
+                button(EMOTES[Math.floorMod(cfg.slots[i], EMOTES.length)], 92 + (i % 2) * 102, row(1 + i / 2), 98,
+                    () -> { cfg.slots[n] = (cfg.slots[n] + 1) % EMOTES.length; save(); rebuildWidgets(); });
+            }
         } else {
             setting(0, "Shape: " + SHAPES[cfg.shape], () -> cfg.shape = (cfg.shape + 1) % SHAPES.length);
             setting(1, "Color: " + COLOR_NAMES[cfg.crossColor], () -> cfg.crossColor = (cfg.crossColor + 1) % COLORS.length);
             setting(2, "Size: " + cfg.crossSize, () -> cfg.crossSize = cfg.crossSize % 3 + 1);
         }
-        button("Back", 92, row(5), 60, () -> { module = -1; rebuildWidgets(); });
+        button("Back", 92, row(5), 60, () -> { module = -1; choosingKey = false; rebuildWidgets(); });
     }
 
     private void friendsTab() {
@@ -532,6 +585,8 @@ public class Menu extends Screen {
     }
 
     private void settingsTab() {
+        button("Badge height: " + cfg.badgeHeight, 92, row(3), 130, () -> { cfg.badgeHeight = next(List.of(20, 30, 40, 50, 55, 60, 70, 80, 90, 100), cfg.badgeHeight); save(); rebuildWidgets(); });
+        button("Badge side gap: " + cfg.badgeGap, 92, row(4), 130, () -> { cfg.badgeGap = next(List.of(-12, -6, 0, 6, 12, 18, 24), cfg.badgeGap); save(); rebuildWidgets(); });
         button("Theme: " + (cfg.light ? "Light" : "Dark"), 92, row(0), 130, () -> { cfg.light = !cfg.light; save(); rebuildWidgets(); });
         button("Change accent color", 92, row(1), 130, () -> { cfg.accent = (cfg.accent + 1) % ACCENTS.length; save(); });
         button("Background: " + (cfg.solid ? "Solid" : "See-through"), 92, row(2), 130, () -> { cfg.solid = !cfg.solid; save(); rebuildWidgets(); });
@@ -634,15 +689,32 @@ public class Menu extends Screen {
             else {
                 List<String> log = cfg.chats.getOrDefault(key(chatName), List.of());
                 List<FormattedCharSequence> lines = new ArrayList<>();
-                for (String message : log) lines.addAll(font.split(Component.literal(message), 200));
+                List<String> sources = new ArrayList<>();
+                for (String message : log)
+                    for (var line : font.split(Component.literal(message), 200)) { lines.add(line); sources.add(message); }
+                clickLines.clear();
                 chatScroll = Math.max(0, Math.min(chatScroll, lines.size() - 9));
                 int start = Math.max(0, lines.size() - 9 - chatScroll);
                 for (int i = start, line = 0; i < lines.size() && line < 9; i++, line++)
+                {
                     g.drawString(font, lines.get(i), x + 92, y + 58 + line * 11, text);
-                if (lines.size() > 9) g.drawString(font, chatScroll > 0 ? "Scroll down for newer" : "Scroll up for older", x + 92, y + 187, accent);
+                    clickLines.add(sources.get(i));
+                }
+                g.drawString(font, copied ? "Copied!" : "Click a message to copy it", x + 92, y + 187, accent);
             }
         }
         super.render(g, mouseX, mouseY, delta);
+    }
+
+    @Override public boolean mouseClicked(MouseButtonEvent event, boolean doubled) {
+        double dx = event.x() - left(), dy = event.y() - top() - 58;
+        if (tab == 4 && chatName != null && dx >= 92 && dx <= 292 && dy >= 0 && (int) (dy / 11) < clickLines.size()) {
+            String message = clickLines.get((int) (dy / 11));
+            Minecraft.getInstance().keyboardHandler.setClipboard(message.substring(message.indexOf(": ") + 2));
+            copied = true;
+            return true;
+        }
+        return super.mouseClicked(event, doubled);
     }
 
     @Override public boolean mouseScrolled(double mouseX, double mouseY, double horizontal, double vertical) {
@@ -652,6 +724,14 @@ public class Menu extends Screen {
     }
 
     @Override public boolean keyPressed(KeyEvent event) {
+        if (choosingKey) {
+            // Escape cancels, and K stays reserved for the menu
+            if (event.key() != 256 && !Client.open.matches(event)) cfg.emoteKey = event.key();
+            choosingKey = false;
+            save();
+            rebuildWidgets();
+            return true;
+        }
         if (!(getFocused() instanceof EditBox) && Client.open.matches(event)) { onClose(); return true; }
         return super.keyPressed(event);
     }

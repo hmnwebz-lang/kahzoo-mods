@@ -1,1 +1,1 @@
-{"required": true, "package": "kahzoo.mixin", "compatibilityLevel": "JAVA_21", "client": ["AvatarAccessor", "OptionsMixin", "PlayerNameMixin", "OwnNameTagMixin"], "injectors": {"defaultRequire": 1}}
+{"required": true, "package": "kahzoo.mixin", "compatibilityLevel": "JAVA_21", "client": ["AvatarAccessor", "OptionsMixin", "PlayerNameMixin", "OwnNameTagMixin", "EmoteMixin"], "injectors": {"defaultRequire": 1}}
