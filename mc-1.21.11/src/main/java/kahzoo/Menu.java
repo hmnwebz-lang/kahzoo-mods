@@ -16,6 +16,9 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.DeltaTracker;
+import kahzoo.mixin.AvatarAccessor;
+import net.minecraft.util.FormattedCharSequence;
+import net.minecraft.world.entity.player.Player;
 import com.mojang.blaze3d.platform.NativeImage;
 import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
@@ -54,7 +57,7 @@ public class Menu extends Screen {
     private static Waypoint sharing;
     private static int module = -1;
     private static boolean wasDead, nightVisionAdded;
-    private static int emote;
+    private static int emote, chatScroll;
     private static byte[] iconBytes;
     private static boolean iconOk;
     private static final Identifier ICON = Identifier.fromNamespaceAndPath("kahzoo", "server_icon");
@@ -66,6 +69,7 @@ public class Menu extends Screen {
         ClientTickEvents.END_CLIENT_TICK.register(Menu::tick);
         HudElementRegistry.addLast(Identifier.fromNamespaceAndPath("kahzoo", "waypoints"), Menu::drawHud);
         HudElementRegistry.addLast(Identifier.fromNamespaceAndPath("kahzoo", "health"), Menu::drawHealthWarning);
+        HudElementRegistry.addLast(Identifier.fromNamespaceAndPath("kahzoo", "badges"), Menu::drawBadges);
         HudElementRegistry.replaceElement(VanillaHudElements.CROSSHAIR, vanilla -> (g, delta) -> {
             if (cfg.crosshair && Minecraft.getInstance().options.getCameraType().isFirstPerson()) drawCrosshair(g);
             else vanilla.render(g, delta);
@@ -125,6 +129,35 @@ public class Menu extends Screen {
         cfg.waypoints.removeIf(o -> o.death && w.world.equals(o.world));
         cfg.waypoints.add(0, w);
         save();
+    }
+
+    // Has the mod: sends the marker, or completed a friend request with you
+    private static boolean usesMod(Player player) {
+        return (player.getEntityData().get(AvatarAccessor.kahzoo$skinParts()) & 0x80) != 0
+            || cfg.friends.contains(key(player.getGameProfile().name()));
+    }
+
+    // Drawn above the head, only for players you can actually see (never through walls)
+    private static void drawBadges(GuiGraphics g, DeltaTracker delta) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null || mc.level == null || mc.options.hideGui || !mc.options.getCameraType().isFirstPerson()) return;
+        float partial = delta.getGameTimeDeltaPartialTick(true);
+        Vec3 eye = mc.player.getEyePosition(partial);
+        double yaw = Math.toRadians(mc.player.getViewYRot(partial)), pitch = Math.toRadians(mc.player.getViewXRot(partial));
+        Vec3 forward = new Vec3(-Math.sin(yaw) * Math.cos(pitch), -Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch));
+        Vec3 right = new Vec3(-Math.cos(yaw), 0, -Math.sin(yaw));
+        Vec3 up = right.cross(forward);
+        double focal = g.guiHeight() / 2.0 / Math.tan(Math.toRadians(mc.options.fov().get()) / 2);
+        for (Player other : mc.level.players()) {
+            if (other == mc.player || other.isInvisible() || other.isDiscrete() || !usesMod(other)) continue;
+            Vec3 d = other.getPosition(partial).add(0, other.getBbHeight() + 0.85, 0).subtract(eye);
+            double z = d.dot(forward);
+            if (z < 0.5 || d.length() > 48 || !mc.player.hasLineOfSight(other)) continue;
+            int size = (int) Math.max(6, Math.min(16, focal * 0.3 / z));
+            int x = (int) (g.guiWidth() / 2.0 + d.dot(right) / z * focal) - size / 2;
+            int y = (int) (g.guiHeight() / 2.0 - d.dot(up) / z * focal) - size;
+            g.blit(RenderPipelines.GUI_TEXTURED, LOGO, x, y, 64f, 64f, size, size, 384, 384, 512, 512);
+        }
     }
 
     private static void drawHealthWarning(GuiGraphics g, DeltaTracker delta) {
@@ -307,7 +340,7 @@ public class Menu extends Screen {
     // ---- screen ----
     public Menu() {
         super(Component.literal("Kahzoo's Mini Client"));
-        emote = new Random().nextInt(4);
+        emote = (emote + 1 + new Random().nextInt(9)) % 10; // never the same twice in a row
     }
     private int left() { return width / 2 - 150; }
     private int top() { return height / 2 - 100; }
@@ -432,6 +465,7 @@ public class Menu extends Screen {
                 button(name + (online ? " (online)" : " (offline)"), 92, row(r), 150, () -> {});
                 button(sharing == null ? "Chat" : "Send", 246, row(r), 46, () -> {
                     chatName = name;
+                    chatScroll = 0;
                     if (sharing != null) {
                         Waypoint w = sharing;
                         sharing = null;
@@ -467,13 +501,32 @@ public class Menu extends Screen {
             save();
             rebuildWidgets();
         });
+        button("Paste code", 196, row(5), 96, () -> {
+            String[] p = mc.keyboardHandler.getClipboard().trim().split("\\|", 7);
+            try {
+                if (p.length != 7 || !p[0].equals("KZWP")) throw new IllegalArgumentException();
+                Waypoint w = new Waypoint();
+                w.x = Integer.parseInt(p[1]); w.y = Integer.parseInt(p[2]); w.z = Integer.parseInt(p[3]);
+                w.dim = p[4]; w.color = Math.floorMod(Integer.parseInt(p[5]), COLORS.length);
+                w.name = p[6].substring(0, Math.min(40, p[6].length())); w.world = here;
+                cfg.waypoints.add(w);
+                save();
+                status = "Added " + w.name;
+                rebuildWidgets();
+            } catch (IllegalArgumentException e) {
+                status = "No waypoint code copied";
+            }
+        });
         List<Waypoint> list = cfg.waypoints.stream().filter(w -> here.equals(w.world)).toList();
         pager(list.size());
         for (int i = page * 5, r = 1; i < list.size() && r <= 4; i++, r++) {
             Waypoint w = list.get(i);
             String where = w.name + " (" + COLOR_NAMES[Math.floorMod(w.color, COLORS.length)] + ") " + w.x + " " + w.y + " " + w.z + " " + w.dim;
             button(where, 92, row(r), 138, () -> {});
-            button("Share", 234, row(r), 38, () -> { sharing = w; tab = 1; page = 0; status = "Pick a friend to send " + w.name; rebuildWidgets(); });
+            button("Copy", 234, row(r), 38, () -> {
+                mc.keyboardHandler.setClipboard("KZWP|" + w.x + "|" + w.y + "|" + w.z + "|" + w.dim + "|" + w.color + "|" + w.name);
+                status = "Copied. Send it to your friend.";
+            });
             button("X", 274, row(r), 18, () -> { cfg.waypoints.remove(w); save(); rebuildWidgets(); });
         }
     }
@@ -501,6 +554,8 @@ public class Menu extends Screen {
         }
         String name = server != null ? server.ip : mc.getSingleplayerServer() != null ? world() : "Unknown server";
         g.drawString(font, font.plainSubstrByWidth(name, 88), x + 121, y + 136, text);
+        long users = mc.level.players().stream().filter(o -> o != mc.player && usesMod(o)).count();
+        g.drawString(font, "Mod users nearby: " + users, x + 92, y + 164, text);
         g.drawString(font, "Press K to close", x + 92, y + 184, text);
         drawEmote(g, mc, x + 248, y + 90);
     }
@@ -527,27 +582,29 @@ public class Menu extends Screen {
         int arm = mc.player.getSkin().model().name().equals("SLIM") ? 3 : 4;
         double t = (System.currentTimeMillis() % 100000) / 1000.0;
         float swing = (float) Math.sin(t * 8);
-        float leftArm = 0, rightArm = 0, leftLeg = 0, rightLeg = 0, head = 0, squash = 1;
-        int hop = 0;
-        if (emote == 0) leftArm = 2.5f + swing * 0.35f;                 // wave
-        else if (emote == 1) { head = swing * 0.25f; hop = (int) (Math.abs(swing) * 2); }  // head bop
-        else if (emote == 2) squash = (float) Math.max(0.08, Math.abs(Math.cos(t * 3)));    // spin
-        else {                                                           // dance
-            leftArm = 1.2f + swing;
-            rightArm = -1.2f + swing;
-            leftLeg = Math.max(0, swing) * 0.5f;
-            rightLeg = Math.min(0, swing) * 0.5f;
-            hop = (int) (Math.abs(swing) * 8);
+        float leftArm = 0, rightArm = 0, head = 0, squash = 1;
+        int hop = 0, leftLift = 0, rightLift = 0, spread = 0, bow = 0;
+        switch (emote) {
+            case 0 -> leftArm = 2.5f + swing * 0.35f;                                  // wave
+            case 1 -> { head = swing * 0.25f; hop = (int) (Math.abs(swing) * 2); }     // head bop
+            case 2 -> squash = (float) Math.max(0.08, Math.abs(Math.cos(t * 3)));       // spin
+            case 3 -> { leftArm = 1.2f + swing; rightArm = -1.2f + swing; hop = (int) (Math.abs(swing) * 8); } // dance
+            case 4 -> { leftArm = 2.6f + swing * 0.2f; rightArm = -leftArm; hop = (int) (Math.abs(swing) * 10); } // cheer
+            case 5 -> { boolean out = swing > 0; leftArm = out ? 2.4f : 0.1f; rightArm = -leftArm; spread = out ? 2 : 0; hop = out ? 6 : 0; } // jumping jacks
+            case 6 -> leftArm = 2.2f;                                                   // salute
+            case 7 -> { leftArm = 2.0f; rightArm = 1.8f; head = 0.35f; }                // dab
+            case 8 -> { leftLift = swing > 0 ? 2 : 0; rightLift = swing > 0 ? 0 : 2; leftArm = swing * 0.3f; rightArm = swing * 0.3f; } // march
+            default -> bow = (int) (Math.max(0, Math.sin(t * 3)) * 4);                  // bow
         }
         g.pose().pushMatrix();
         g.pose().translate(cx, top - hop);
         g.pose().scale(3 * squash, 3);
-        part(g, skin, -4, 20, 2, -2, 0, 4, 12, leftLeg, 4, 20, 4, 36);
-        part(g, skin, 0, 20, 2, -2, 0, 4, 12, rightLeg, 20, 52, 4, 52);
+        part(g, skin, -2 - spread, 20 - leftLift, 0, -2, 0, 4, 12, 0, 4, 20, 4, 36);
+        part(g, skin, 2 + spread, 20 - rightLift, 0, -2, 0, 4, 12, 0, 20, 52, 4, 52);
         part(g, skin, -4, 8, 4, -4, 0, 8, 12, 0, 20, 20, 20, 36);
-        part(g, skin, -4, 8, 0, -arm, 0, arm, 12, leftArm, 44, 20, 44, 36);
-        part(g, skin, 4, 8, 0, 0, 0, arm, 12, rightArm, 36, 52, 52, 52);
-        part(g, skin, 0, 8, 0, -4, -8, 8, 8, head, 8, 8, 40, 8);
+        part(g, skin, -4, 10 + bow / 2, arm / 2 - arm, -(arm / 2), -2, arm, 12, leftArm, 44, 20, 44, 36);
+        part(g, skin, 4, 10 + bow / 2, arm / 2, -(arm / 2), -2, arm, 12, rightArm, 36, 52, 52, 52);
+        part(g, skin, 0, 8 + bow, 0, -4, -8, 8, 8, head, 8, 8, 40, 8);
         g.pose().popMatrix();
     }
 
@@ -571,16 +628,27 @@ public class Menu extends Screen {
         g.drawString(font, "Kahzoo's Mini Client", x + 40, y + 15, text);
         g.drawString(font, TABS[tab] + (tab == 4 && chatName != null ? ": " + chatName : ""), x + 92, y + 46, accent);
         if (tab == 0) drawHome(g, x, y, text);
-        if (tab == 1) g.drawString(font, font.plainSubstrByWidth(status, 200), x + 92, y + 187, text);
+        if (tab == 1 || tab == 3) g.drawString(font, font.plainSubstrByWidth(status, 200), x + 92, y + 187, text);
         if (tab == 4) {
             if (chatName == null) g.drawString(font, "Pick a friend in Friends.", x + 92, y + 66, text);
             else {
                 List<String> log = cfg.chats.getOrDefault(key(chatName), List.of());
-                for (int i = Math.max(0, log.size() - 9), line = 0; i < log.size(); i++, line++)
-                    g.drawString(font, font.plainSubstrByWidth(log.get(i), 200), x + 92, y + 60 + line * 11, text);
+                List<FormattedCharSequence> lines = new ArrayList<>();
+                for (String message : log) lines.addAll(font.split(Component.literal(message), 200));
+                chatScroll = Math.max(0, Math.min(chatScroll, lines.size() - 9));
+                int start = Math.max(0, lines.size() - 9 - chatScroll);
+                for (int i = start, line = 0; i < lines.size() && line < 9; i++, line++)
+                    g.drawString(font, lines.get(i), x + 92, y + 58 + line * 11, text);
+                if (lines.size() > 9) g.drawString(font, chatScroll > 0 ? "Scroll down for newer" : "Scroll up for older", x + 92, y + 187, accent);
             }
         }
         super.render(g, mouseX, mouseY, delta);
+    }
+
+    @Override public boolean mouseScrolled(double mouseX, double mouseY, double horizontal, double vertical) {
+        if (tab != 4) return super.mouseScrolled(mouseX, mouseY, horizontal, vertical);
+        chatScroll = Math.max(0, chatScroll + (int) Math.signum(vertical) * 2);
+        return true;
     }
 
     @Override public boolean keyPressed(KeyEvent event) {

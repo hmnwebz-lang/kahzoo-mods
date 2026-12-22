@@ -18,8 +18,7 @@ public abstract class PlayerNameMixin {
         Player player = (Player) (Object) this;
         if (!player.level().isClientSide()) return;
         var me = Minecraft.getInstance().player;
-        boolean hasMod = (player.getEntityData().get(AvatarAccessor.kahzoo$skinParts()) & 0x80) != 0;
-        if (!hasMod && (me == null || !me.getUUID().equals(player.getUUID()))) return;
+        if (me == null || !me.getUUID().equals(player.getUUID())) return;
         var style = Style.EMPTY.withColor(0xFFFFFF)
             .withFont(new FontDescription.Resource(Identifier.fromNamespaceAndPath("kahzoo", "badge")));
         // the badge is part of the text, so it scales with the name and cannot overlap it
