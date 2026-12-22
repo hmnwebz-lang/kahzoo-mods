@@ -15,17 +15,23 @@ import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.renderer.RenderPipelines;
-import net.minecraft.core.particles.DustParticleOptions;
+import net.minecraft.client.DeltaTracker;
+import com.mojang.blaze3d.platform.InputConstants;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
+import net.minecraft.world.phys.Vec3;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffects;
 
 public class Menu extends Screen {
-    static class Waypoint { String name, dim, world; int x, y, z, color; }
+    static class Waypoint { String name, dim, world; int x, y, z, color; boolean death; long expires; }
     static class Config {
         boolean fullbright, light, solid = true;
-        int accent;
+        boolean zoom, deathPoint, lowHealth, crosshair;
+        int accent, deathColor;
+        int zoomKey = 67, zoomChunks = 8, deathMinutes, hearts = 3, shape, crossColor = 5, crossSize = 2;
         List<Waypoint> waypoints = new ArrayList<>();
         // keys are "server|name"
         Set<String> friends = new LinkedHashSet<>(), incoming = new LinkedHashSet<>(), sent = new HashSet<>();
@@ -37,7 +43,7 @@ public class Menu extends Screen {
     private static final int[] ACCENTS = {0xFF8B5CF6, 0xFF06B6D4, 0xFFEC4899, 0xFF22C55E};
     private static final int[] COLORS = {0xFF3333, 0x33FF55, 0x3388FF, 0xFFEE33, 0xBB55FF, 0xFFFFFF};
     private static final String[] COLOR_NAMES = {"Red", "Green", "Blue", "Yellow", "Purple", "White"};
-    private static int newColor, clock, wait;
+    private static int newColor, wait;
     private static final Gson GSON = new Gson();
     private static final Path FILE = FabricLoader.getInstance().getConfigDir().resolve("kahzoo.json");
     private static final Config cfg = load();
@@ -45,10 +51,20 @@ public class Menu extends Screen {
     private static final Deque<String> outbox = new ArrayDeque<>();
     private static int tab, page;
     private static Waypoint sharing;
+    private static int module = -1;
+    private static boolean choosingKey, wasDead;
+    private static final String[] MODULES = {"Fullbright", "Zoom", "Death waypoint", "Low health alert", "Custom crosshair"};
+    private static final String[] SHAPES = {"Cross", "Dot", "Square", "X shape"};
 
     // Called once at startup so requests are caught before the menu is first opened
     static void register() {
         ClientTickEvents.END_CLIENT_TICK.register(Menu::tick);
+        HudElementRegistry.addLast(Identifier.fromNamespaceAndPath("kahzoo", "waypoints"), Menu::drawHud);
+        HudElementRegistry.addLast(Identifier.fromNamespaceAndPath("kahzoo", "health"), Menu::drawHealthWarning);
+        HudElementRegistry.replaceElement(VanillaHudElements.CROSSHAIR, vanilla -> (g, delta) -> {
+            if (cfg.crosshair && Minecraft.getInstance().options.getCameraType().isFirstPerson()) drawCrosshair(g);
+            else vanilla.render(g, delta);
+        });
         ClientReceiveMessageEvents.ALLOW_GAME.register((message, overlay) -> overlay || !receive(message.getString(), null));
         ClientReceiveMessageEvents.ALLOW_CHAT.register((message, signed, sender, type, time) ->
             !receive(message.getString(), sender == null ? null : sender.name()));
@@ -77,21 +93,119 @@ public class Menu extends Screen {
         } else if (!cfg.fullbright && effect != null && effect.isInfiniteDuration() && !effect.isVisible()) {
             mc.player.removeEffect(MobEffects.NIGHT_VISION);
         }
-        if (++clock % 5 == 0) drawLines(mc);
+        boolean dead = mc.player.isDeadOrDying();
+        if (dead && !wasDead && cfg.deathPoint) addDeathPoint(mc);
+        wasDead = dead;
+        long now = System.currentTimeMillis();
+        if (cfg.waypoints.removeIf(w -> w.expires > 0 && w.expires < now)) save();
         if (wait > 0) wait--;
         else if (!outbox.isEmpty()) { mc.player.connection.sendCommand(outbox.poll()); wait = 40; }
     }
 
-    // Colored vertical line at each nearby waypoint, visible only on this screen
-    private static void drawLines(Minecraft mc) {
-        if (mc.level == null) return;
+    private static void addDeathPoint(Minecraft mc) {
+        Waypoint w = new Waypoint();
+        w.name = "Death";
+        w.x = mc.player.blockPosition().getX();
+        w.y = mc.player.blockPosition().getY();
+        w.z = mc.player.blockPosition().getZ();
+        w.dim = mc.level.dimension().identifier().getPath();
+        w.world = world();
+        w.color = cfg.deathColor;
+        w.death = true;
+        w.expires = cfg.deathMinutes == 0 ? 0 : System.currentTimeMillis() + cfg.deathMinutes * 60000L;
+        cfg.waypoints.removeIf(o -> o.death && w.world.equals(o.world));
+        cfg.waypoints.add(0, w);
+        save();
+    }
+
+    public static float zoomFactor() {
+        Minecraft mc = Minecraft.getInstance();
+        if (!cfg.zoom || mc.screen != null || !InputConstants.isKeyDown(mc.getWindow(), cfg.zoomKey)) return 1f;
+        return Math.max(1f, cfg.zoomChunks / 2f);
+    }
+
+    private static void drawHealthWarning(GuiGraphics g, DeltaTracker delta) {
+        Minecraft mc = Minecraft.getInstance();
+        if (!cfg.lowHealth || mc.player == null || mc.options.hideGui || mc.player.isCreative() || mc.player.isSpectator()) return;
+        float health = mc.player.getHealth();
+        if (health <= 0 || health > cfg.hearts * 2) return;
+        int wide = g.guiWidth(), high = g.guiHeight(), red = 0x99FF0000;
+        g.fill(0, 0, wide, 4, red);
+        g.fill(0, high - 4, wide, high, red);
+        g.fill(0, 4, 4, high - 4, red);
+        g.fill(wide - 4, 4, wide, high - 4, red);
+        g.drawString(mc.font, "LOW HEALTH", (wide - mc.font.width("LOW HEALTH")) / 2, high / 2 + 16, 0xFFFF4444);
+    }
+
+    private static void drawCrosshair(GuiGraphics g) {
+        if (Minecraft.getInstance().options.hideGui) return;
+        int x = g.guiWidth() / 2, y = g.guiHeight() / 2, r = 2 + cfg.crossSize * 2;
+        int c = 0xFF000000 | COLORS[Math.floorMod(cfg.crossColor, COLORS.length)];
+        if (cfg.shape == 0) {
+            g.fill(x - r, y, x + r + 1, y + 1, c);
+            g.fill(x, y - r, x + 1, y + r + 1, c);
+        } else if (cfg.shape == 1) {
+            g.fill(x - cfg.crossSize, y - cfg.crossSize, x + cfg.crossSize, y + cfg.crossSize, c);
+        } else if (cfg.shape == 2) {
+            g.fill(x - r, y - r, x + r + 1, y - r + 1, c);
+            g.fill(x - r, y + r, x + r + 1, y + r + 1, c);
+            g.fill(x - r, y - r, x - r + 1, y + r + 1, c);
+            g.fill(x + r, y - r, x + r + 1, y + r + 1, c);
+        } else {
+            for (int i = -r; i <= r; i++) {
+                g.fill(x + i, y + i, x + i + 1, y + i + 1, c);
+                g.fill(x + i, y - i, x + i + 1, y - i + 1, c);
+            }
+        }
+    }
+
+    // Waypoints are drawn on the screen itself, so distance and walls do not hide them
+    private static void drawHud(GuiGraphics g, DeltaTracker delta) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null || mc.level == null || mc.options.hideGui || !mc.options.getCameraType().isFirstPerson()) return;
+        float partial = delta.getGameTimeDeltaPartialTick(true);
+        Vec3 eye = mc.player.getEyePosition(partial);
+        double yaw = Math.toRadians(mc.player.getViewYRot(partial)), pitch = Math.toRadians(mc.player.getViewXRot(partial));
+        Vec3 forward = new Vec3(-Math.sin(yaw) * Math.cos(pitch), -Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch));
+        Vec3 right = new Vec3(-Math.cos(yaw), 0, -Math.sin(yaw));
+        Vec3 up = right.cross(forward);
+        int wide = g.guiWidth(), high = g.guiHeight();
+        double focal = high / 2.0 / Math.tan(Math.toRadians(mc.options.fov().get() / zoomFactor()) / 2);
         String here = world(), dim = mc.level.dimension().identifier().getPath();
         for (Waypoint w : cfg.waypoints) {
             if (!here.equals(w.world) || !dim.equals(w.dim)) continue;
-            double dx = w.x + 0.5 - mc.player.getX(), dz = w.z + 0.5 - mc.player.getZ();
-            if (dx * dx + dz * dz > 128 * 128) continue;
-            var dust = new DustParticleOptions(COLORS[Math.floorMod(w.color, COLORS.length)], 1.5f);
-            for (double h = 0; h <= 30; h += 0.5) mc.level.addParticle(dust, true, true, w.x + 0.5, w.y + h, w.z + 0.5, 0, 0, 0);
+            int color = 0xFF000000 | COLORS[Math.floorMod(w.color, COLORS.length)];
+            Vec3 base = new Vec3(w.x + 0.5, w.y, w.z + 0.5).subtract(eye);
+            double distance = base.length();
+            Vec3 a = new Vec3(base.dot(right), base.dot(up), base.dot(forward));
+            Vec3 rise = new Vec3(0, Math.max(30, distance * 0.2), 0);
+            Vec3 b = a.add(rise.dot(right), rise.dot(up), rise.dot(forward));
+            Vec3 from = a, to = b;
+            if (from.z < 0.1 && to.z > 0.1) from = from.lerp(to, (0.1 - from.z) / (to.z - from.z));
+            if (to.z < 0.1 && from.z > 0.1) to = to.lerp(from, (0.1 - to.z) / (from.z - to.z));
+            if (from.z >= 0.099 && to.z >= 0.099) {
+                double x1 = wide / 2.0 + from.x / from.z * focal, y1 = high / 2.0 - from.y / from.z * focal;
+                double x2 = wide / 2.0 + to.x / to.z * focal, y2 = high / 2.0 - to.y / to.z * focal;
+                int steps = (int) Math.min(1000, Math.max(Math.abs(x2 - x1), Math.abs(y2 - y1))) + 1;
+                for (int n = 0; n <= steps; n++) {
+                    int x = (int) (x1 + (x2 - x1) * n / steps), y = (int) (y1 + (y2 - y1) * n / steps);
+                    if (x >= 0 && x < wide && y >= 0 && y < high) g.fill(x, y, x + 2, y + 2, color);
+                }
+            }
+            // name and distance stay at the screen edge when the waypoint is off screen
+            String label = w.name + " - " + Math.round(distance) + " blocks";
+            int half = mc.font.width(label) / 2;
+            double sx, sy = high / 3.0;
+            if (a.z > 0.1) {
+                sx = wide / 2.0 + a.x / a.z * focal;
+                sy = high / 2.0 - a.y / a.z * focal;
+            } else {
+                sx = a.x < 0 ? 0 : wide;
+            }
+            int lx = (int) Math.max(half + 2, Math.min(wide - half - 2, sx));
+            int ly = (int) Math.max(2, Math.min(high - 60, sy));
+            g.fill(lx - half - 2, ly - 2, lx + half + 2, ly + 10, 0x90000000);
+            g.drawString(mc.font, label, lx - half, ly, color);
         }
     }
 
@@ -100,6 +214,12 @@ public class Menu extends Screen {
     private static void post(String name, String type, String data) {
         String command = "msg " + name + " KZ1|" + type + "|" + Minecraft.getInstance().getUser().getName() + data;
         outbox.add(command.substring(0, Math.min(250, command.length())));
+    }
+
+    // Badge: yourself and players who completed a friend request with this mod
+    public static boolean badged(String name) {
+        Minecraft mc = Minecraft.getInstance();
+        return name.equalsIgnoreCase(mc.getUser().getName()) || cfg.friends.contains(key(name));
     }
 
     // Returns true when the line belongs to the mod and must be hidden from chat
@@ -191,11 +311,10 @@ public class Menu extends Screen {
     @Override protected void init() {
         for (int i = 0; i < TABS.length; i++) {
             int n = i;
-            button(TABS[i], 8, top() + 44 + i * 24, 76, () -> { sharing = null; tab = n; page = 0; rebuildWidgets(); });
+            button(TABS[i], 8, top() + 44 + i * 24, 76, () -> { sharing = null; module = -1; choosingKey = false; tab = n; page = 0; rebuildWidgets(); });
         }
         if (tab == 1) friendsTab();
-        if (tab == 2) button("Fullbright: " + (cfg.fullbright ? "ON" : "OFF"), 92, row(0), 130,
-            () -> { cfg.fullbright = !cfg.fullbright; save(); rebuildWidgets(); });
+        if (tab == 2) modulesTab();
         if (tab == 3) waypointsTab();
         if (tab == 4 && chatName != null) {
             box("Message", msgDraft, row(5), 156, v -> msgDraft = v).setMaxLength(180);
@@ -209,6 +328,52 @@ public class Menu extends Screen {
             });
         }
         if (tab == 5) settingsTab();
+    }
+
+    private static boolean enabled(int i) {
+        return switch (i) { case 0 -> cfg.fullbright; case 1 -> cfg.zoom; case 2 -> cfg.deathPoint; case 3 -> cfg.lowHealth; default -> cfg.crosshair; };
+    }
+    private static void toggle(int i) {
+        switch (i) {
+            case 0 -> cfg.fullbright = !cfg.fullbright;
+            case 1 -> cfg.zoom = !cfg.zoom;
+            case 2 -> cfg.deathPoint = !cfg.deathPoint;
+            case 3 -> cfg.lowHealth = !cfg.lowHealth;
+            default -> cfg.crosshair = !cfg.crosshair;
+        }
+        save();
+    }
+    private static <T extends Comparable<T>> T next(List<T> options, T now) {
+        return options.get((options.indexOf(now) + 1) % options.size());
+    }
+    private void setting(int r, String text, Runnable change) {
+        button(text, 92, row(r), 200, () -> { change.run(); save(); rebuildWidgets(); });
+    }
+    private void modulesTab() {
+        if (module < 0) {
+            for (int i = 0; i < MODULES.length; i++) {
+                int n = i;
+                button(MODULES[i] + ": " + (enabled(i) ? "ON" : "OFF"), 92, row(i), 142, () -> { toggle(n); rebuildWidgets(); });
+                if (i > 0) button("Edit", 238, row(i), 54, () -> { module = n; rebuildWidgets(); });
+            }
+            return;
+        }
+        if (module == 1) {
+            setting(0, choosingKey ? "Press a key..." : "Zoom key: " + InputConstants.Type.KEYSYM.getOrCreate(cfg.zoomKey).getDisplayName().getString(),
+                () -> choosingKey = true);
+            setting(1, "Zoom reach: " + cfg.zoomChunks + " chunks", () -> cfg.zoomChunks = next(List.of(4, 8, 16, 32), cfg.zoomChunks));
+        } else if (module == 2) {
+            setting(0, "Color: " + COLOR_NAMES[cfg.deathColor], () -> cfg.deathColor = (cfg.deathColor + 1) % COLORS.length);
+            setting(1, "Stays: " + (cfg.deathMinutes == 0 ? "until deleted" : cfg.deathMinutes + " minutes"),
+                () -> cfg.deathMinutes = next(List.of(0, 5, 15, 30, 60), cfg.deathMinutes));
+        } else if (module == 3) {
+            setting(0, "Warn at: " + cfg.hearts + " hearts", () -> cfg.hearts = cfg.hearts % 8 + 1);
+        } else {
+            setting(0, "Shape: " + SHAPES[cfg.shape], () -> cfg.shape = (cfg.shape + 1) % SHAPES.length);
+            setting(1, "Color: " + COLOR_NAMES[cfg.crossColor], () -> cfg.crossColor = (cfg.crossColor + 1) % COLORS.length);
+            setting(2, "Size: " + cfg.crossSize, () -> cfg.crossSize = cfg.crossSize % 3 + 1);
+        }
+        button("Back", 92, row(5), 60, () -> { module = -1; choosingKey = false; rebuildWidgets(); });
     }
 
     private void friendsTab() {
@@ -319,6 +484,14 @@ public class Menu extends Screen {
     }
 
     @Override public boolean keyPressed(KeyEvent event) {
+        if (choosingKey) {
+            // Escape cancels, and K stays reserved for the menu
+            if (event.key() != 256 && !Client.open.matches(event)) cfg.zoomKey = event.key();
+            choosingKey = false;
+            save();
+            rebuildWidgets();
+            return true;
+        }
         if (!(getFocused() instanceof EditBox) && Client.open.matches(event)) { onClose(); return true; }
         return super.keyPressed(event);
     }
