@@ -38,8 +38,7 @@ public class Menu extends Screen {
         boolean deathPoint, lowHealth, crosshair;
         int accent, deathColor;
         boolean emoteWheel;
-        int emoteKey = 71, badgeHeight = 55, badgeGap;
-        int[] slots = {0, 1, 2, 3, 4, 5, 8, 9, 10, 11};
+        int emoteKey = 71, badgeLift = 75, badgeGap;
         int deathMinutes, hearts = 3, shape, crossColor = 5, crossSize = 2;
         List<Waypoint> waypoints = new ArrayList<>();
         // keys are "server|name"
@@ -67,7 +66,9 @@ public class Menu extends Screen {
     private static boolean choosingKey, emoteKeyWasDown, copied;
     private static final List<String> clickLines = new ArrayList<>();
     private static final String[] EMOTES = {"Wave", "Dance", "Griddy", "67", "Cheer", "Dab", "Salute", "Shrug",
-        "Clap", "Jumping jacks", "Floss", "Zombie", "Robot", "Flex", "Point", "T-pose"};
+        "Clap", "Jumping jacks", "Floss", "Zombie", "Robot", "Flex", "Point", "T-pose",
+        "Facepalm", "Helicopter", "Air sit", "Moonwalk", "Headbang", "Superhero", "Praise", "Swim",
+        "Orange Justice", "Take the L", "Rickroll", "Disco", "Gangnam", "Macarena", "Carlton", "Chicken", "Air guitar"};
     private static byte[] iconBytes;
     private static boolean iconOk;
     private static final Identifier ICON = Identifier.fromNamespaceAndPath("kahzoo", "server_icon");
@@ -76,11 +77,6 @@ public class Menu extends Screen {
 
     // Called once at startup so requests are caught before the menu is first opened
     static void register() {
-        if (cfg.slots.length < 10) { // keep the six saved slots, fill the four new ones
-            int[] more = Arrays.copyOf(cfg.slots, 10);
-            for (int i = cfg.slots.length; i < 10; i++) more[i] = i + 2;
-            cfg.slots = more;
-        }
         ClientTickEvents.END_CLIENT_TICK.register(Menu::tick);
         HudElementRegistry.addLast(Identifier.fromNamespaceAndPath("kahzoo", "waypoints"), Menu::drawHud);
         HudElementRegistry.addLast(Identifier.fromNamespaceAndPath("kahzoo", "health"), Menu::drawHealthWarning);
@@ -126,7 +122,7 @@ public class Menu extends Screen {
         emoteKeyWasDown = keyDown;
         // an emote is only for show: any action ends it
         var o = mc.options;
-        if (playing >= 0 && (!cfg.emoteWheel || System.currentTimeMillis() - playingSince > 6000 || mc.player.hurtTime > 0
+        if (playing >= 0 && (!cfg.emoteWheel || System.currentTimeMillis() - playingSince > 10000 || mc.player.hurtTime > 0
                 || o.keyUp.isDown() || o.keyDown.isDown() || o.keyLeft.isDown() || o.keyRight.isDown()
                 || o.keyJump.isDown() || o.keyShift.isDown() || o.keyAttack.isDown() || o.keyUse.isDown())) playing = -1;
         boolean dead = mc.player.isDeadOrDying();
@@ -174,12 +170,12 @@ public class Menu extends Screen {
         for (Player other : mc.level.players()) {
             if (other == mc.player || other.isInvisible() || other.isDiscrete() || !usesMod(other)) continue;
             // name tags are 0.025 blocks per font pixel and centred above the player
-            double side = (mc.font.width(other.getGameProfile().name()) / 2.0 + 10 + cfg.badgeGap) * 0.025;
-            Vec3 d = other.getPosition(partial).add(0, other.getBbHeight() + cfg.badgeHeight / 100.0, 0)
+            double side = (mc.font.width(other.getGameProfile().name()) / 2.0 + 5 + cfg.badgeGap) * 0.025;
+            Vec3 d = other.getPosition(partial).add(0, other.getBbHeight() + cfg.badgeLift / 100.0, 0)
                 .add(right.scale(side)).subtract(eye);
             double z = d.dot(forward);
             if (z < 0.5 || d.length() > 48 || !mc.player.hasLineOfSight(other)) continue;
-            int size = (int) Math.max(4, Math.min(40, focal * 0.22 / z));
+            int size = (int) Math.max(4, Math.min(40, focal * 0.19 / z));
             int x = (int) (g.guiWidth() / 2.0 + d.dot(right) / z * focal);
             int y = (int) (g.guiHeight() / 2.0 - d.dot(up) / z * focal) - size / 2;
             g.blit(RenderPipelines.GUI_TEXTURED, LOGO, x, y, 64f, 64f, size, size, 384, 384, 512, 512);
@@ -417,24 +413,30 @@ public class Menu extends Screen {
     }
 
     public static int playingEmote() { return playing; }
+    public static long emoteTime() { return System.currentTimeMillis() - playingSince; }
 
     static class Wheel extends Screen {
+        private boolean released;
         Wheel() { super(Component.literal("Emotes")); }
+        @Override public boolean keyReleased(KeyEvent event) {
+            if (event.key() == cfg.emoteKey) released = true;
+            return super.keyReleased(event);
+        }
         @Override protected void init() {
-            for (int i = 0; i < 10; i++) {
-                int id = Math.floorMod(cfg.slots[i], EMOTES.length);
-                double angle = Math.toRadians(i * 36 - 90);
-                int x = width / 2 + (int) (Math.cos(angle) * 130) - 35, y = height / 2 + (int) (Math.sin(angle) * 90) - 10;
+            int columns = Math.max(3, Math.min(6, width / 82)), rows = (EMOTES.length + columns - 1) / columns;
+            for (int i = 0; i < EMOTES.length; i++) {
+                int id = i;
+                int x = width / 2 - columns * 41 + (i % columns) * 82, y = height / 2 - rows * 10 + (i / columns) * 20;
                 addRenderableWidget(Button.builder(Component.literal(EMOTES[id]), b -> {
                     playing = id;
                     playingSince = System.currentTimeMillis();
                     if (minecraft.options.getCameraType().isFirstPerson()) notice("Press F5 to see your emote");
                     onClose();
-                }).bounds(x, y, 70, 20).build());
+                }).bounds(x, y, 80, 18).build());
             }
         }
         @Override public boolean keyPressed(KeyEvent event) {
-            if (event.key() == cfg.emoteKey) { onClose(); return true; }
+            if (event.key() == cfg.emoteKey) { if (released) onClose(); return true; }
             return super.keyPressed(event);
         }
         @Override public boolean isPauseScreen() { return false; }
@@ -477,11 +479,6 @@ public class Menu extends Screen {
         } else if (module == 4) {
             String keyName = InputConstants.Type.KEYSYM.getOrCreate(cfg.emoteKey).getDisplayName().getString();
             button(choosingKey ? "Press a key..." : "Wheel key: " + keyName, 92, row(0), 140, () -> { choosingKey = true; rebuildWidgets(); });
-            for (int i = 0; i < 10; i++) {
-                int n = i;
-                button(EMOTES[Math.floorMod(cfg.slots[i], EMOTES.length)], 92 + (i % 2) * 102, row(1 + i / 2), 98,
-                    () -> { cfg.slots[n] = (cfg.slots[n] + 1) % EMOTES.length; save(); rebuildWidgets(); });
-            }
         } else {
             setting(0, "Shape: " + SHAPES[cfg.shape], () -> cfg.shape = (cfg.shape + 1) % SHAPES.length);
             setting(1, "Color: " + COLOR_NAMES[cfg.crossColor], () -> cfg.crossColor = (cfg.crossColor + 1) % COLORS.length);
@@ -591,7 +588,7 @@ public class Menu extends Screen {
     }
 
     private void settingsTab() {
-        button("Badge height: " + cfg.badgeHeight, 92, row(3), 130, () -> { cfg.badgeHeight = next(List.of(20, 30, 40, 50, 55, 60, 70, 80, 90, 100), cfg.badgeHeight); save(); rebuildWidgets(); });
+        button("Badge height: " + cfg.badgeLift, 92, row(3), 130, () -> { cfg.badgeLift = next(List.of(35, 45, 55, 65, 70, 75, 80, 85, 95, 105), cfg.badgeLift); save(); rebuildWidgets(); });
         button("Badge side gap: " + cfg.badgeGap, 92, row(4), 130, () -> { cfg.badgeGap = next(List.of(-12, -6, 0, 6, 12, 18, 24), cfg.badgeGap); save(); rebuildWidgets(); });
         button("Theme: " + (cfg.light ? "Light" : "Dark"), 92, row(0), 130, () -> { cfg.light = !cfg.light; save(); rebuildWidgets(); });
         button("Change accent color", 92, row(1), 130, () -> { cfg.accent = (cfg.accent + 1) % ACCENTS.length; save(); });
