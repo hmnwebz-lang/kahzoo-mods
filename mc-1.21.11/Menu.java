@@ -62,7 +62,11 @@ public class Menu extends Screen {
     private static int module = -1;
     private static boolean wasDead, nightVisionAdded;
     private static int emote, chatScroll, playing = -1;
-    private static long playingSince;
+    private static long playingSince, sentSince;
+    private static boolean sentPlaying;
+    private static Relay relay;
+    private static String relayRoom;
+    private static final Map<UUID, long[]> remote = new HashMap<>();
     private static boolean choosingKey, emoteKeyWasDown, copied;
     private static final List<String> clickLines = new ArrayList<>();
     private static final String[] EMOTES = {"Wave", "Dance", "Griddy", "67", "Cheer", "Dab", "Salute", "Shrug",
@@ -106,6 +110,7 @@ public class Menu extends Screen {
     }
 
     private static void tick(Minecraft mc) {
+        share(mc);
         if (mc.player == null) return;
         if (cfg.fullbright) {
             if (mc.player.getEffect(MobEffects.NIGHT_VISION) == null) {
@@ -156,6 +161,15 @@ public class Menu extends Screen {
             || cfg.friends.contains(key(player.getGameProfile().name()));
     }
 
+    // Players whose real name tag got the badge recently; the drawn icon is only a backup for the rest
+    private static final Map<UUID, Long> tagged = new HashMap<>();
+    public static boolean tagBadge(Player player) {
+        var me = Minecraft.getInstance().player;
+        if (me == null || (!player.getUUID().equals(me.getUUID()) && !usesMod(player))) return false;
+        tagged.put(player.getUUID(), System.currentTimeMillis());
+        return true;
+    }
+
     // Drawn above the head, only for players you can actually see (never through walls)
     private static void drawBadges(GuiGraphics g, DeltaTracker delta) {
         Minecraft mc = Minecraft.getInstance();
@@ -169,6 +183,7 @@ public class Menu extends Screen {
         double focal = g.guiHeight() / 2.0 / Math.tan(Math.toRadians(mc.options.fov().get()) / 2);
         for (Player other : mc.level.players()) {
             if (other == mc.player || other.isInvisible() || other.isDiscrete() || !usesMod(other)) continue;
+            if (System.currentTimeMillis() - tagged.getOrDefault(other.getUUID(), 0L) < 500) continue;
             // name tags are 0.025 blocks per font pixel and centred above the player
             double side = (mc.font.width(other.getGameProfile().name()) / 2.0 + 5 + cfg.badgeGap) * 0.025;
             Vec3 d = other.getPosition(partial).add(0, other.getBbHeight() + cfg.badgeLift / 100.0, 0)
@@ -412,8 +427,42 @@ public class Menu extends Screen {
         if (tab == 5) settingsTab();
     }
 
-    public static int playingEmote() { return playing; }
-    public static long emoteTime() { return System.currentTimeMillis() - playingSince; }
+    // {emote, milliseconds since it started} for this player, or null
+    public static long[] emoteFor(UUID id) {
+        var me = Minecraft.getInstance().player;
+        long now = System.currentTimeMillis();
+        if (me != null && id.equals(me.getUUID())) return playing < 0 ? null : new long[]{playing, now - playingSince};
+        long[] other = remote.get(id);
+        return other == null || now - other[1] > 10000 ? null : new long[]{other[0], now - other[1]};
+    }
+
+    // Shared emotes go through a free public relay, only while the Emote wheel module is on
+    private static void share(Minecraft mc) {
+        String wanted = cfg.emoteWheel && mc.player != null ? Integer.toHexString(world().toLowerCase(Locale.ROOT).hashCode()) : null;
+        if (!Objects.equals(wanted, relayRoom)) {
+            if (relay != null) relay.close();
+            relay = null;
+            remote.clear();
+            relayRoom = wanted;
+            sentSince = 0;
+            sentPlaying = false;
+            if (wanted != null) relay = new Relay("broker.hivemq.com", 8883, true, wanted, mc.player.getUUID(),
+                (id, emote) -> mc.execute(() -> {
+                    if (mc.level == null || mc.level.getPlayerByUUID(id) == null) return;
+                    if (emote < 0 || emote >= EMOTES.length) remote.remove(id);
+                    else remote.put(id, new long[]{emote, System.currentTimeMillis()});
+                }));
+        }
+        if (relay == null) return;
+        if (playing >= 0 && playingSince != sentSince) {
+            relay.publish(playing);
+            sentSince = playingSince;
+            sentPlaying = true;
+        } else if (playing < 0 && sentPlaying) {
+            relay.publish(-1);
+            sentPlaying = false;
+        }
+    }
 
     static class Wheel extends Screen {
         private boolean released;
