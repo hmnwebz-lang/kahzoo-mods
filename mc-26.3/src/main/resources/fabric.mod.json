@@ -1,0 +1,1 @@
+{"schemaVersion": 1, "id": "kahzoo", "version": "0.2.0", "name": "Kahzoo's Mini Client", "environment": "client", "icon": "assets/kahzoo/textures/logo.png", "entrypoints": {"client": ["kahzoo.Client"]}, "depends": {"minecraft": "26.3", "java": ">=25", "fabricloader": ">=0.19.0", "fabric-api": "*"}, "mixins": ["kahzoo.mixins.json"]}
